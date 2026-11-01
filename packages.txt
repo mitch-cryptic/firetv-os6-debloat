@@ -1,0 +1,52 @@
+# Debloat list — Fire TV Stick 4K (AFTMM / mantis), Fire OS 6.7.1.1
+#
+# Format: one package per line. '#' starts a comment. Blank lines ignored.
+# Used by scripts/debloat.sh (disable) and scripts/restore.sh (enable).
+# Anything Amazon marks "protected" will fail to disable; that is expected and
+# gets reported, not treated as an error.
+#
+# Edit freely. Smaller cut = safer. Re-run `scripts/debloat.sh --dry-run` first.
+
+# --- Amazon Music ---------------------------------------------------------
+com.amazon.bueller.music
+
+# --- Ads / shopping / promos ---------------------------------------------
+com.amazon.kso.blackbird            # launcher ad sync + bidding (sponsored rows)
+com.amazon.hedwig                   # "Fire TV Channels" ad-funded rows
+com.amazon.hybridadidservice        # advertising ID service
+com.amazon.sneakpeek                # promo/tutorial overlays
+com.amazon.shoptv.client            # shopping integration
+com.amazon.shoptv.firetv.client     # shopping integration (TV)
+com.amazon.minitv.android.app       # MiniTV shopping video
+com.amazon.tigris                   # Amazon Appstore client — see README
+
+# --- Telemetry / analytics -----------------------------------------------
+com.amazon.ceviche                  # data collection pipelines
+com.amazon.client.metrics.api
+com.amazon.perfcollection
+com.amazon.wirelessmetrics.service
+com.amazon.tv.fw.metrics
+com.amazon.wifilocker               # uploads saved Wi-Fi passwords to Amazon
+
+# --- Clutter --------------------------------------------------------------
+com.amazon.systemnotices            # "system notice" banners
+com.amazon.tv.releasenotes          # "what's new" notes
+com.amazon.tv.easyupgrade           # upgrade nag
+
+# --- User-requested app removals -----------------------------------------
+com.amazon.tahoe                    # Amazon Kids / FreeTime
+com.amazon.bueller.photos           # Amazon Photos
+com.amazon.imdb.tv.android.app      # IMDb
+com.imdb.livingroom.firetv          # IMDb TV
+com.amazon.ftv.screensaver          # Amazon screensaver
+com.amazon.cloud9                   # Silk Browser
+com.amazon.ssm                      # System Status Monitor
+com.android.providers.downloads.ui  # system "Downloads" app (Downloader kept)
+com.zee5.amazon                     # ZEE5
+
+# --- Updaters (best effort) ----------------------------------------------
+# The actual OTA packages are protected and cannot be disabled on this build:
+#   com.amazon.device.software.ota
+#   com.amazon.device.software.ota.override
+# The two below are disablable and reduce update activity.
+com.amazon.tv.forcedotaupdater.v2
