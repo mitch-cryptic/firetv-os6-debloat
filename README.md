@@ -1,5 +1,12 @@
 # Fire TV OS 6 — Debloat + Custom Launcher (AFTMM / mantis)
 
+## Optional Quick Home experiment for Fire OS 6
+
+[Quick Home](quick-home/) is a separate launcher build for the 2018 Stick 4K on NS6711.
+It aims to shorten the Amazon Home flash. It cannot take ownership of the Home key.
+It uses no APKs or debloat scripts from the original project. The Projectivy setup
+below is a separate alternative. Use one Home redirect at a time.
+
 > ## ⚠️ Read this first
 >
 > **This repo is vibecoded.** It was assembled by an AI agent driving ADB at a real TV, patched

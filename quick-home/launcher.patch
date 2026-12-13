@@ -1,0 +1,239 @@
+diff --git a/launcher/AndroidManifest.xml b/launcher/AndroidManifest.xml
+index a555681..d4d4d78 100644
+--- a/launcher/AndroidManifest.xml
++++ b/launcher/AndroidManifest.xml
+@@ -112,16 +112,5 @@
+             </intent-filter>
+         </receiver>
+
+-        <service
+-            android:name=".Guard"
+-            android:label="@string/guard_label"
+-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+-            <intent-filter>
+-                <action android:name="android.accessibilityservice.AccessibilityService" />
+-            </intent-filter>
+-            <meta-data
+-                android:name="android.accessibilityservice"
+-                android:resource="@xml/guard" />
+-        </service>
+     </application>
+ </manifest>
+diff --git a/launcher/res/values/strings.xml b/launcher/res/values/strings.xml
+index b3ebbbd..39d9dce 100644
+--- a/launcher/res/values/strings.xml
++++ b/launcher/res/values/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name">dumbtv</string>
++    <string name="app_name">Quick Home</string>
+     <!-- Not translated: scripts/accessibility.sh finds the bound service by this label. -->
+     <string name="guard_label" translatable="false">dumbtv home button</string>
+     <string name="guard_description">Sends the HOME button to the dumbtv home screen instead of Amazon\'s. It reads no screen content and has no internet access.</string>
+diff --git a/launcher/src/tv/dumbtv/home/BootReceiver.java b/launcher/src/tv/dumbtv/home/BootReceiver.java
+index b257b46..36c7a2c 100644
+--- a/launcher/src/tv/dumbtv/home/BootReceiver.java
++++ b/launcher/src/tv/dumbtv/home/BootReceiver.java
+@@ -13,11 +13,6 @@ public final class BootReceiver extends BroadcastReceiver {
+         // Keeper is not direct-boot-aware, so leave that boot to BOOT_COMPLETED.
+         UserManager users = (UserManager) context.getSystemService(Context.USER_SERVICE);
+         if (users != null && !users.isUserUnlocked()) return;
+-        if (Filter.CHECK.equals(intent.getAction())) {
+-            Filter.wake(context);
+-            return;
+-        }
+         Keeper.start(context);
+-        Filter.watch(context);
+     }
+ }
+diff --git a/launcher/src/tv/dumbtv/home/Home.java b/launcher/src/tv/dumbtv/home/Home.java
+index 357fbef..ff1bc4d 100644
+--- a/launcher/src/tv/dumbtv/home/Home.java
++++ b/launcher/src/tv/dumbtv/home/Home.java
+@@ -69,7 +69,7 @@ public final class Home extends Activity {
+     private TvInputManager tv;
+     private int applied = -1, appsGeneration;
+     /** Whether the home screen is the resumed activity; Guard reads it on the same main thread. */
+-    static boolean inFront;
++    static volatile boolean inFront;
+     /** The resumed home screen, for {@link #woke}; null while another screen is in front. */
+     private static Home current;
+     /** A wake older than this is not acted on: Home was resumed for another reason. */
+@@ -326,8 +326,8 @@ public final class Home extends Activity {
+         super.onResume();
+         resumed = true;
+         inFront = true;
++        Keeper.gridReady(getTaskId());
+         Guard.arrived(this);
+-        Filter.wake(this);
+         cfg.refresh();
+         cfg.visited();
+         if (cfg.version() != applied) apply();
+@@ -430,6 +430,7 @@ public final class Home extends Activity {
+         super.onPause();
+         resumed = false;
+         inFront = false;
++        Keeper.gridLeaving();
+         if (current == this) current = null;
+         ui.removeCallbacks(idle);
+         hero.stop();
+@@ -443,6 +444,7 @@ public final class Home extends Activity {
+
+     @Override
+     protected void onDestroy() {
++        Keeper.gridGone(getTaskId());
+         unregisterReceiver(packages);
+         if (tv != null) tv.unregisterCallback(inputWatch);
+         io.shutdownNow();
+diff --git a/launcher/src/tv/dumbtv/home/Keeper.java b/launcher/src/tv/dumbtv/home/Keeper.java
+index 776f176..2ed1265 100644
+--- a/launcher/src/tv/dumbtv/home/Keeper.java
++++ b/launcher/src/tv/dumbtv/home/Keeper.java
+@@ -12,6 +12,8 @@ import android.content.Intent;
+ import android.os.Handler;
+ import android.os.HandlerThread;
+ import android.os.IBinder;
++import android.os.PowerManager;
++import android.os.SystemClock;
+
+ /**
+  * Watches for Amazon's launcher coming back to the foreground and puts dumbtv home back on top.
+@@ -26,7 +28,51 @@ public final class Keeper extends Service {
+     private static final String AMAZON_PKG = "com.amazon.tv.launcher";
+     // Only the home activity, never Settings/search/other KFTV screens.
+     private static final String AMAZON_HOME = "com.amazon.tv.launcher.ui.HomeActivity_vNext";
+-    private static final long POLL_MS = 250;
++    // The grid's onPause wakes the worker as soon as the task changes.
++    // Check briefly at a higher cadence, then back off. No extra worker.
++    private static final long BURST_MS = 350;
++    private static final long APP_POLL_MS = 65;
++    private static volatile Keeper running;
++    private long burstUntil;
++    private PowerManager power;
++    private long eventTime;
++    private long handledTime;
++
++    // Keep a handle only for our own currently live grid task. Refresh it
++    // away from the actual handoff, which can otherwise require five binder
++    // queries before the task move. Fall back if the task went away.
++    private static volatile int gridId = -1;
++    private ActivityManager.AppTask cached;
++    private int cachedId = -1;
++
++    static void gridReady(int id) { gridId = id; }
++    static void gridGone(int id) { if (gridId == id) gridId = -1; }
++
++    private void rememberGrid() {
++        int id = gridId;
++        if (id < 0 || (cached != null && cachedId == id)) return;
++        ActivityManager manager = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
++        for (ActivityManager.AppTask task : manager.getAppTasks()) {
++            ActivityManager.RecentTaskInfo info = task.getTaskInfo();
++            if (info != null && info.id == id && info.baseActivity != null
++                    && Home.class.getName().equals(info.baseActivity.getClassName())) {
++                cached = task;
++                cachedId = id;
++                return;
++            }
++        }
++    }
++
++    static void gridLeaving() {
++        Keeper k = running;
++        if (k == null) return;
++        k.worker.post(() -> {
++            k.burstUntil = SystemClock.uptimeMillis() + BURST_MS;
++            k.worker.removeCallbacks(k.poll);
++            k.worker.post(k.poll);
++        });
++    }
++
+     private static final long DEBOUNCE_MS = 1500;
+
+     private static volatile boolean paused;
+@@ -53,10 +99,17 @@ public final class Keeper extends Service {
+         public void run() {
+             try {
+                 check();
++                if (Home.inFront) rememberGrid();
+             } catch (Throwable ignored) {
+                 // Never let one bad query kill the watchdog.
+             }
+-            worker.postDelayed(this, POLL_MS);
++            long delay;
++            if (!power.isInteractive()) delay = 1000;
++            else if (paused) delay = 250;
++            else if (SystemClock.uptimeMillis() < burstUntil) delay = 12;
++            else if (Home.inFront) delay = 250;
++            else delay = APP_POLL_MS;
++            worker.postDelayed(this, delay);
+         }
+     };
+
+@@ -74,12 +127,15 @@ public final class Keeper extends Service {
+         thread = new HandlerThread("keeper");
+         thread.start();
+         worker = new Handler(thread.getLooper());
++        power = (PowerManager) getSystemService(Context.POWER_SERVICE);
++        running = this;
+         worker.post(poll);
+         worker.postDelayed(this::firstStart, 2500);
+     }
+
+     @Override
+     public void onDestroy() {
++        running = null;
+         if (thread != null) thread.quitSafely();
+         super.onDestroy();
+     }
+@@ -126,7 +182,10 @@ public final class Keeper extends Service {
+         }
+         if (!AMAZON_HOME.equals(topClass)) return;
+         if (paused) return;
+-        if (now - lastLaunch < DEBOUNCE_MS) return;
++        // A second genuine HOME within the debounce window is a new event.
++        if (eventTime == handledTime && now - lastLaunch < DEBOUNCE_MS) return;
++        handledTime = eventTime;
++        burstUntil = 0;
+         launch(now);
+     }
+
+@@ -140,6 +199,7 @@ public final class Keeper extends Service {
+             if (e.getEventType() == UsageEvents.Event.MOVE_TO_FOREGROUND) {
+                 top = e.getPackageName();
+                 topClass = e.getClassName();
++                eventTime = e.getTimeStamp();
+             }
+         }
+         return top;
+@@ -151,6 +211,15 @@ public final class Keeper extends Service {
+         // paused in the background is still on top of this task's stack. moveTaskToFront below
+         // restores the task exactly as it was, Input included, unless it is finished first.
+         Input.finishIfOpen();
++        if (cached != null && cachedId == gridId) {
++            try {
++                cached.moveToFront();
++                android.util.Log.i("QuickHome", "grid returned");
++                return;
++            } catch (RuntimeException expired) {
++                cached = null;
++            }
++        }
+         ActivityManager manager = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+         if (manager != null) {
+             try {
+@@ -158,11 +227,8 @@ public final class Keeper extends Service {
+                     // An empty task is one being torn down (its activity was just
+                     // finished by the task reset on a HOME press); moving it makes
+                     // Fire OS relaunch the dead activity, so never touch it.
+-                    String top = task.getTaskInfo().topActivity == null ? ""
+-                            : task.getTaskInfo().topActivity.getClassName();
+-                    String base = task.getTaskInfo().baseActivity == null ? ""
+-                            : task.getTaskInfo().baseActivity.getClassName();
+-                    if (top.isEmpty() && base.isEmpty()) continue;
++                    ActivityManager.RecentTaskInfo info = task.getTaskInfo();
++                    if (info == null || (info.topActivity == null && info.baseActivity == null)) continue;
+                     task.moveToFront();
+                     android.util.Log.i("dumbtvtest", "keeper: moveToFront");
+                     return;

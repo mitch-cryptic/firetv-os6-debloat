@@ -1,1 +1,11 @@
 .DS_Store
+
+# Keep all locally generated Quick Home outputs private.
+*.p12
+*.pass
+*.keystore
+*.apk
+*.idsig
+*.log
+home.conf
+wallpaper.jpg
