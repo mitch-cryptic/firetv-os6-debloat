@@ -30,7 +30,7 @@ PY
 mkdir gen classes
 "$bt/aapt2" compile --dir res -o res.zip
 "$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml res.zip --min-sdk-version 25 \
-  --target-sdk-version 28 --version-code 3 --version-name 1.13-q3 --java gen -o base.apk
+  --target-sdk-version 28 --version-code 4 --version-name 1.13-q4 --java gen -o base.apk
 find src gen -name '*.java' > sources.txt
 javac --release 8 -encoding UTF-8 -classpath "$jar" -d classes @sources.txt
 find classes -name '*.class' > classes.txt

@@ -39,8 +39,9 @@ git clone --depth 1 --branch launcher-v1.13 https://github.com/humblemuzzu/dumbt
 
 The build extracts the pinned Git commit and ignores local edits to that clone.
 Inspect the printed signature, SDK level, package and permissions before
-installation. Expect only PACKAGE_USAGE_STATS, RECEIVE_BOOT_COMPLETED and
-REORDER_TASKS. No compiled Quick Home APK or signing key is published here.
+installation. Expect PACKAGE_USAGE_STATS, RECEIVE_BOOT_COMPLETED, REORDER_TASKS,
+READ_LOGS and SYSTEM_ALERT_WINDOW. The last two are optional for the user and
+declared only up to API 25. No compiled Quick Home APK or signing key is published here.
 
 ## Test on a clean unit
 
@@ -70,6 +71,40 @@ grid regains focus. A launch event is only a proxy for rendering. These numbers
 cannot establish which frames were visible on the TV. Check the physical
 remote from inside an app, long Home and the fallback separately.
 
+## Optional dark transition in 1.13-q4
+
+The basic configuration above uses usage access only. Two additional permissions
+are available on the tested build. Both have broad scope. Review the source
+and verify the installed APK before granting them.
+
+- READ_LOGS lets an app read device logs. This build runs a fixed logcat command
+  filtered to the events buffer, the activity focus tag and the owner profile's
+  exact Amazon Home component. It processes those events locally without saving
+  log lines. It emits timing and transition status messages.
+- SYSTEM_ALERT_WINDOW permits drawing over other apps. Quick Home uses it for a
+  solid, non-interactive dark window while its grid returns. It schedules removal
+  on grid focus or animation completion and has a 900 ms fallback timer.
+  Neither option can hide every frame, especially during boot or a system stall.
+
+To opt into both on this build, restart the launcher after granting them.
+
+```sh
+adb shell am force-stop tv.dumbtv.quickhome
+adb shell pm grant tv.dumbtv.quickhome android.permission.READ_LOGS
+adb shell appops set tv.dumbtv.quickhome SYSTEM_ALERT_WINDOW allow
+adb shell am start -n tv.dumbtv.quickhome/.Home
+```
+
+To undo both on a fresh installation and keep the grid, run the following.
+If returning to stock after using these features, undo both first.
+
+```sh
+adb shell am force-stop tv.dumbtv.quickhome
+adb shell appops set tv.dumbtv.quickhome SYSTEM_ALERT_WINDOW default
+adb shell pm revoke tv.dumbtv.quickhome android.permission.READ_LOGS
+adb shell am start -n tv.dumbtv.quickhome/.Home
+```
+
 ## Back to stock Home
 
 Use Options → Open Amazon's home screen for a temporary visit. For a clean unit
@@ -83,7 +118,7 @@ adb shell pm disable-user --user 0 tv.dumbtv.quickhome
 adb shell am start -a android.intent.action.MAIN -c android.intent.category.HOME
 ```
 
-## Test limits
+## Earlier 1.13-q3 test limits
 
 In one five-press run from a warm grid, median focus time fell from 262 ms
 on upstream 1.13 to 62 ms on this build. The ranges were 90–422 ms and

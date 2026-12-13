@@ -1,8 +1,18 @@
 diff --git a/launcher/AndroidManifest.xml b/launcher/AndroidManifest.xml
-index a555681..d4d4d78 100644
+index a555681..ac06f28 100644
 --- a/launcher/AndroidManifest.xml
 +++ b/launcher/AndroidManifest.xml
-@@ -112,16 +112,5 @@
+@@ -16,6 +16,9 @@
+     <uses-permission android:name="android.permission.REORDER_TASKS"
+         android:maxSdkVersion="27" />
+
++    <uses-permission android:name="android.permission.READ_LOGS" android:maxSdkVersion="25" />
++    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" android:maxSdkVersion="25" />
++
+     <application
+         android:label="@string/app_name"
+         android:icon="@drawable/icon"
+@@ -112,16 +115,5 @@
              </intent-filter>
          </receiver>
 
@@ -48,7 +58,7 @@ index b257b46..36c7a2c 100644
      }
  }
 diff --git a/launcher/src/tv/dumbtv/home/Home.java b/launcher/src/tv/dumbtv/home/Home.java
-index 357fbef..ff1bc4d 100644
+index 357fbef..1c48c14 100644
 --- a/launcher/src/tv/dumbtv/home/Home.java
 +++ b/launcher/src/tv/dumbtv/home/Home.java
 @@ -69,7 +69,7 @@ public final class Home extends Activity {
@@ -70,7 +80,23 @@ index 357fbef..ff1bc4d 100644
          cfg.refresh();
          cfg.visited();
          if (cfg.version() != applied) apply();
-@@ -430,6 +430,7 @@ public final class Home extends Activity {
+@@ -420,8 +420,15 @@ public final class Home extends Activity {
+         }
+     }
+
++    @Override
++    public void onWindowFocusChanged(boolean focus) {
++        super.onWindowFocusChanged(focus);
++        if (focus) getWindow().getDecorView().postOnAnimation(Keeper::gridDrawn);
++    }
++
+     @Override
+     public void onEnterAnimationComplete() {
++        Keeper.gridDrawn();
+         Guard.shown();
+     }
+
+@@ -430,6 +437,7 @@ public final class Home extends Activity {
          super.onPause();
          resumed = false;
          inFront = false;
@@ -78,7 +104,7 @@ index 357fbef..ff1bc4d 100644
          if (current == this) current = null;
          ui.removeCallbacks(idle);
          hero.stop();
-@@ -443,6 +444,7 @@ public final class Home extends Activity {
+@@ -443,6 +451,7 @@ public final class Home extends Activity {
 
      @Override
      protected void onDestroy() {
@@ -86,8 +112,136 @@ index 357fbef..ff1bc4d 100644
          unregisterReceiver(packages);
          if (tv != null) tv.unregisterCallback(inputWatch);
          io.shutdownNow();
+diff --git a/launcher/src/tv/dumbtv/home/HomeTransition.java b/launcher/src/tv/dumbtv/home/HomeTransition.java
+new file mode 100644
+index 0000000..74e6f5a
+--- /dev/null
++++ b/launcher/src/tv/dumbtv/home/HomeTransition.java
+@@ -0,0 +1,122 @@
++package tv.dumbtv.home;
++
++import android.Manifest;
++import android.app.KeyguardManager;
++import android.content.Context;
++import android.content.pm.PackageManager;
++import android.graphics.PixelFormat;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.PowerManager;
++import android.provider.Settings;
++import android.view.View;
++import android.view.WindowManager;
++import java.io.BufferedReader;
++import java.io.InputStreamReader;
++
++/** API 25 only. Optional, revocable, locally processed launcher focus signal. */
++final class HomeTransition {
++    private static final String FOCUS = "[0,com.amazon.tv.launcher/.ui.HomeActivity_vNext,";
++    private static final String FILTER =
++            "^\\[0,com[.]amazon[.]tv[.]launcher/[.]ui[.]HomeActivity_vNext,";
++    private final Keeper keeper;
++    private final Handler ui = new Handler(Looper.getMainLooper());
++    private final WindowManager wm;
++    private final PowerManager power;
++    private final KeyguardManager lock;
++    private volatile Process reader;
++    private volatile boolean stopped;
++    private View shade;
++    private final Runnable clear = this::remove;
++
++    HomeTransition(Keeper service) {
++        keeper = service;
++        wm = (WindowManager) keeper.getSystemService(Context.WINDOW_SERVICE);
++        power = (PowerManager) keeper.getSystemService(Context.POWER_SERVICE);
++        lock = (KeyguardManager) keeper.getSystemService(Context.KEYGUARD_SERVICE);
++    }
++
++    void start() {
++        if (android.os.Build.VERSION.SDK_INT != 25 ||
++                keeper.checkSelfPermission(Manifest.permission.READ_LOGS) != PackageManager.PERMISSION_GRANTED) return;
++        new Thread(this::listen, "home-focus").start();
++    }
++
++    private void listen() {
++        // A fixed filter inside logcat, events buffer only. No shell, remote
++        // input, filenames, app logs or raw event data are sent to the UI.
++        long since = System.currentTimeMillis();
++        try {
++            reader = new ProcessBuilder("/system/bin/logcat", "-b", "events", "-v", "epoch",
++                    "-T", "1", "-e", FILTER, "-s", "am_focused_activity:I").start();
++            try (BufferedReader in = new BufferedReader(new InputStreamReader(reader.getInputStream(), "UTF-8"))) {
++                while (!stopped) {
++                    String line = in.readLine();
++                    if (line == null) break;
++                    line = line.trim();
++                    if (!line.contains("am_focused_activity: " + FOCUS)) continue;
++                    int space = line.indexOf(' ');
++                    if (space < 1) continue;
++                    long at;
++                    try { at = Math.round(Double.parseDouble(line.substring(0, space)) * 1000); }
++                    catch (NumberFormatException bad) { continue; }
++                    long now = System.currentTimeMillis();
++                    if (at <= since || at > now + 20 || now - at > 350) continue;
++                    since = at;
++                    if (awake()) keeper.focusHint(at);
++                }
++            }
++        } catch (Exception unavailable) {
++            // Usage events remain active as a fallback.
++        } finally {
++            if (reader != null) reader.destroy();
++        }
++    }
++
++    private boolean awake() {
++        return !stopped && power != null && power.isInteractive() && lock != null && !lock.isKeyguardLocked();
++    }
++
++    void cover() {
++        if (stopped) return;
++        ui.postAtFrontOfQueue(() -> {
++            if (shade != null || !awake() || !Settings.canDrawOverlays(keeper)) return;
++            WindowManager.LayoutParams p = new WindowManager.LayoutParams(
++                -1, -1, WindowManager.LayoutParams.TYPE_PHONE,
++                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE |
++                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE |
++                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN |
++                WindowManager.LayoutParams.FLAG_FULLSCREEN, PixelFormat.OPAQUE);
++            p.windowAnimations = 0;
++            p.setTitle("Quick Home transition");
++            View v = new View(keeper);
++            v.setBackgroundColor(0xff090d15);
++            try {
++                wm.addView(v, p);
++                shade = v;
++                ui.postDelayed(clear, 900);
++                android.util.Log.i("QuickHome", "transition shown");
++            } catch (RuntimeException denied) { /* No permission or display. */ }
++        });
++    }
++
++    void drawn() {
++        if (shade != null) ui.postDelayed(clear, 48);
++    }
++
++    private void remove() {
++        ui.removeCallbacks(clear);
++        if (shade == null) return;
++        try { wm.removeViewImmediate(shade); }
++        catch (RuntimeException gone) { /* Display was removed. */ }
++        shade = null;
++        android.util.Log.i("QuickHome", "transition cleared");
++    }
++
++    void stop() {
++        stopped = true;
++        if (reader != null) reader.destroy();
++        ui.removeCallbacksAndMessages(null);
++        remove();
++    }
++}
 diff --git a/launcher/src/tv/dumbtv/home/Keeper.java b/launcher/src/tv/dumbtv/home/Keeper.java
-index 776f176..2ed1265 100644
+index 776f176..e7edf03 100644
 --- a/launcher/src/tv/dumbtv/home/Keeper.java
 +++ b/launcher/src/tv/dumbtv/home/Keeper.java
 @@ -12,6 +12,8 @@ import android.content.Intent;
@@ -99,7 +253,7 @@ index 776f176..2ed1265 100644
 
  /**
   * Watches for Amazon's launcher coming back to the foreground and puts dumbtv home back on top.
-@@ -26,7 +28,51 @@ public final class Keeper extends Service {
+@@ -26,7 +28,70 @@ public final class Keeper extends Service {
      private static final String AMAZON_PKG = "com.amazon.tv.launcher";
      // Only the home activity, never Settings/search/other KFTV screens.
      private static final String AMAZON_HOME = "com.amazon.tv.launcher.ui.HomeActivity_vNext";
@@ -120,6 +274,25 @@ index 776f176..2ed1265 100644
 +    private static volatile int gridId = -1;
 +    private ActivityManager.AppTask cached;
 +    private int cachedId = -1;
++    private HomeTransition transition;
++    private long signalAt;
++
++    static void gridDrawn() {
++        Keeper current = running;
++        if (current != null) current.transition.drawn();
++    }
++
++    void focusHint(long at) {
++        worker.postAtFrontOfQueue(() -> {
++            long now = System.currentTimeMillis();
++            if (paused || running != this || now - at > 350 || at <= signalAt ||
++                    (lastLaunch >= at && now - lastLaunch < 400)) return;
++            signalAt = at;
++            android.util.Log.i("QuickHome", "focus hint delay ms " + (now - at));
++            transition.cover();
++            launch(now);
++        });
++    }
 +
 +    static void gridReady(int id) { gridId = id; }
 +    static void gridGone(int id) { if (gridId == id) gridId = -1; }
@@ -152,7 +325,7 @@ index 776f176..2ed1265 100644
      private static final long DEBOUNCE_MS = 1500;
 
      private static volatile boolean paused;
-@@ -53,10 +99,17 @@ public final class Keeper extends Service {
+@@ -53,10 +118,17 @@ public final class Keeper extends Service {
          public void run() {
              try {
                  check();
@@ -171,12 +344,14 @@ index 776f176..2ed1265 100644
          }
      };
 
-@@ -74,12 +127,15 @@ public final class Keeper extends Service {
+@@ -74,12 +146,18 @@ public final class Keeper extends Service {
          thread = new HandlerThread("keeper");
          thread.start();
          worker = new Handler(thread.getLooper());
 +        power = (PowerManager) getSystemService(Context.POWER_SERVICE);
++        transition = new HomeTransition(this);
 +        running = this;
++        transition.start();
          worker.post(poll);
          worker.postDelayed(this::firstStart, 2500);
      }
@@ -184,22 +359,25 @@ index 776f176..2ed1265 100644
      @Override
      public void onDestroy() {
 +        running = null;
++        transition.stop();
          if (thread != null) thread.quitSafely();
          super.onDestroy();
      }
-@@ -126,7 +182,10 @@ public final class Keeper extends Service {
+@@ -126,7 +204,12 @@ public final class Keeper extends Service {
          }
          if (!AMAZON_HOME.equals(topClass)) return;
          if (paused) return;
 -        if (now - lastLaunch < DEBOUNCE_MS) return;
 +        // A second genuine HOME within the debounce window is a new event.
 +        if (eventTime == handledTime && now - lastLaunch < DEBOUNCE_MS) return;
++        if (signalAt > 0 && eventTime <= signalAt + 180 && now - lastLaunch < DEBOUNCE_MS) return;
 +        handledTime = eventTime;
 +        burstUntil = 0;
++        transition.cover();
          launch(now);
      }
 
-@@ -140,6 +199,7 @@ public final class Keeper extends Service {
+@@ -140,6 +223,7 @@ public final class Keeper extends Service {
              if (e.getEventType() == UsageEvents.Event.MOVE_TO_FOREGROUND) {
                  top = e.getPackageName();
                  topClass = e.getClassName();
@@ -207,7 +385,7 @@ index 776f176..2ed1265 100644
              }
          }
          return top;
-@@ -151,6 +211,15 @@ public final class Keeper extends Service {
+@@ -151,6 +235,15 @@ public final class Keeper extends Service {
          // paused in the background is still on top of this task's stack. moveTaskToFront below
          // restores the task exactly as it was, Input included, unless it is finished first.
          Input.finishIfOpen();
@@ -223,7 +401,7 @@ index 776f176..2ed1265 100644
          ActivityManager manager = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
          if (manager != null) {
              try {
-@@ -158,11 +227,8 @@ public final class Keeper extends Service {
+@@ -158,11 +251,8 @@ public final class Keeper extends Service {
                      // An empty task is one being torn down (its activity was just
                      // finished by the task reset on a HOME press); moving it makes
                      // Fire OS relaunch the dead activity, so never touch it.
